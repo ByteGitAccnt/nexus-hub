@@ -14,6 +14,7 @@ import java.util.Map;
 public class NexusConfig {
 
     private BusinessRouteConfig businessRoute;
+    private DynamicRoutingConfig dynamicRouting;
     private ManagementConfig management;
     private Map<String, ServiceConfig> services;
     private SecurityConfig security;

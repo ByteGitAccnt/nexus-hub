@@ -157,6 +157,7 @@ class ServiceRegistrationIntegrationTest {
                 serviceJson("Bad URL", "ftp://bad.example.test", "/bad-url", null, "PUBLIC"),
                 serviceJson("Credentials", "https://user:pass@example.test", "/credentials", null, "PUBLIC"),
                 serviceJson("Fragment", "https://example.test/path#fragment", "/fragment", null, "PUBLIC"),
+                serviceJson("Query", "https://example.test/path?tenant=other", "/query", null, "PUBLIC"),
                 serviceJson("Path", "https://example.test", "relative", null, "PUBLIC"),
                 serviceJson("Target Path", "https://example.test", "/target-path", "//other/path", "PUBLIC"),
                 serviceJson("Bad Mode", "https://example.test", "/bad-mode", null, "BASIC")
@@ -313,6 +314,7 @@ class ServiceRegistrationIntegrationTest {
                 serviceJson("Bad URL", "ftp://bad.example.test", "/bad-url", null, "PUBLIC"),
                 serviceJson("Credentials", "https://user:pass@example.test", "/credentials", null, "PUBLIC"),
                 serviceJson("Fragment", "https://example.test/path#fragment", "/fragment", null, "PUBLIC"),
+                serviceJson("Query", "https://example.test/path?tenant=other", "/query", null, "PUBLIC"),
                 serviceJson("Path", "https://example.test", "relative", null, "PUBLIC"),
                 serviceJson("Target Path", "https://example.test", "/target", "//other/path", "PUBLIC"),
                 serviceJson("Bad Mode", "https://example.test", "/bad-mode", null, "BASIC"),
