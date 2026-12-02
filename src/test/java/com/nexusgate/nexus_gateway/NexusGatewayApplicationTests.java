@@ -3,9 +3,11 @@ package com.nexusgate.nexus_gateway;
 import com.nexusgate.nexus_gateway.Config.GatewayExchangeAttributes;
 import com.nexusgate.nexus_gateway.Config.GatewayPathMatcher;
 import com.nexusgate.nexus_gateway.Config.BusinessRouteConfig;
+import com.nexusgate.nexus_gateway.Config.DynamicRoutingConfig;
 import com.nexusgate.nexus_gateway.Config.Monitoring.MonitoringConfig;
 import com.nexusgate.nexus_gateway.Config.NexusConfig;
 import com.nexusgate.nexus_gateway.Config.NexusRouteBuilder;
+import com.nexusgate.nexus_gateway.Config.NexusSpringConfig;
 import com.nexusgate.nexus_gateway.Config.RateLimit.ClientIpResolver;
 import com.nexusgate.nexus_gateway.Config.RateLimit.RateLimitConfig;
 import com.nexusgate.nexus_gateway.Config.RateLimit.RateLimitKeyGenerator;
@@ -20,6 +22,7 @@ import com.nexusgate.nexus_gateway.Config.Logging.LoggingConfig;
 import com.nexusgate.nexus_gateway.Dto.ValidationResult;
 import com.nexusgate.nexus_gateway.Dto.ValidServiceDetails;
 import com.nexusgate.nexus_gateway.Filter.ApiKeyAuthenticationWebFilter;
+import com.nexusgate.nexus_gateway.Filter.DynamicServiceRoutingGlobalFilter;
 import com.nexusgate.nexus_gateway.Filter.InnerRateLimitGatewayFilterFactory;
 import com.nexusgate.nexus_gateway.Filter.JwtAuthenticationGatewayFilterFactory;
 import com.nexusgate.nexus_gateway.Filter.OuterRateLimitWebFilter;
@@ -31,12 +34,19 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.Dispatcher;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.cloud.gateway.config.HttpClientProperties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.cloud.gateway.filter.GatewayFilter;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.cloud.gateway.filter.NettyRoutingFilter;
+import org.springframework.cloud.gateway.filter.NettyWriteResponseFilter;
+import org.springframework.cloud.gateway.filter.RouteToRequestUrlFilter;
+import org.springframework.cloud.gateway.filter.headers.HttpHeadersFilter;
 import org.springframework.cloud.gateway.route.Route;
 import org.springframework.cloud.gateway.route.RouteDefinition;
 import org.springframework.cloud.gateway.support.ServerWebExchangeUtils;
@@ -51,6 +61,7 @@ import org.springframework.web.util.pattern.PathPatternParser;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.HttpClient;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -58,6 +69,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.net.URI;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -361,6 +374,256 @@ class NexusGatewayApplicationTests {
         assertEquals(new RateLimitKeyGenerator().forApiKey(
                 ORGANIZATION_ID.toString(), SERVICE_ID.toString()), bucketKey.getValue());
         assertEquals(1, harness.managementRequestCount());
+    }
+
+    @Test
+    void sameBusinessRouteForwardsToEachOrganizationsValidatedDestination() throws Exception {
+        MockWebServer downstream = new MockWebServer();
+        downstream.start(8082);
+        try {
+            downstream.enqueue(new MockResponse().setResponseCode(200).setBody("organization-a"));
+            downstream.enqueue(new MockResponse().setResponseCode(200).setBody("organization-b"));
+            managementServer.enqueue(validationResponse(
+                    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                    "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                    "http://localhost:8082/backend-a",
+                    "/api/orders",
+                    "/internal/orders"));
+            managementServer.enqueue(validationResponse(
+                    "dddddddd-dddd-dddd-dddd-dddddddddddd",
+                    "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                    "ffffffff-ffff-ffff-ffff-ffffffffffff",
+                    "http://localhost:8082/backend-b",
+                    "/api/orders",
+                    "/internal/orders"));
+
+            assertEquals(HttpStatus.OK,
+                    forwardThroughGateway("org-a-key", "/api/orders/123?include=items"));
+            assertEquals(HttpStatus.OK,
+                    forwardThroughGateway("org-b-key", "/api/orders/456?include=items"));
+
+            RecordedRequest first = downstream.takeRequest(1, TimeUnit.SECONDS);
+            RecordedRequest second = downstream.takeRequest(1, TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertNotNull(second);
+            assertEquals("/backend-a/internal/orders/123?include=items", first.getPath());
+            assertEquals("/backend-b/internal/orders/456?include=items", second.getPath());
+            assertEquals("GET", first.getMethod());
+            assertEquals("GET", second.getMethod());
+        } finally {
+            downstream.shutdown();
+        }
+    }
+
+    @Test
+    void concurrentOrganizationsDoNotShareDynamicDestination() throws Exception {
+        MockWebServer downstream = new MockWebServer();
+        downstream.start(8082);
+        try {
+            managementServer.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    String body = request.getBody().readUtf8();
+                    if (body.contains("org-a-key")) {
+                        return validationResponse(
+                                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                                "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                                "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                                "http://localhost:8082/backend-a",
+                                "/api/orders",
+                                "/internal/orders");
+                    }
+                    return validationResponse(
+                            "dddddddd-dddd-dddd-dddd-dddddddddddd",
+                            "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+                            "http://localhost:8082/backend-b",
+                            "/api/orders",
+                            "/internal/orders");
+                }
+            });
+            downstream.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse().setResponseCode(200).setBody(request.getPath());
+                }
+            });
+
+            CompletableFuture<Void> organizationA = CompletableFuture.runAsync(
+                    () -> forwardThroughGateway("org-a-key", "/api/orders/123?include=items"));
+            CompletableFuture<Void> organizationB = CompletableFuture.runAsync(
+                    () -> forwardThroughGateway("org-b-key", "/api/orders/456?include=items"));
+            CompletableFuture.allOf(organizationA, organizationB).join();
+
+            RecordedRequest first = downstream.takeRequest(1, TimeUnit.SECONDS);
+            RecordedRequest second = downstream.takeRequest(1, TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertNotNull(second);
+            assertEquals(
+                    java.util.Set.of("/backend-a/internal/orders/123?include=items",
+                            "/backend-b/internal/orders/456?include=items"),
+                    java.util.Set.of(first.getPath(), second.getPath()));
+        } finally {
+            downstream.shutdown();
+        }
+    }
+
+    @Test
+    void nonAllowlistedTargetIsRejectedWithoutDownstreamRequest() throws Exception {
+        MockWebServer downstream = new MockWebServer();
+        downstream.start(8082);
+        try {
+            managementServer.enqueue(validationResponse(
+                    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                    "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                    "http://localhost:8090",
+                    "/api/orders",
+                    "/internal/orders"));
+
+            assertEquals(HttpStatus.FORBIDDEN,
+                    forwardThroughGateway("org-a-key", "/api/orders/123"));
+            assertEquals(0, downstream.getRequestCount());
+        } finally {
+            downstream.shutdown();
+        }
+    }
+
+    @Test
+    void redirectsAreReturnedWithoutFollowingTheirLocation() throws Exception {
+        MockWebServer downstream = new MockWebServer();
+        MockWebServer redirectTarget = new MockWebServer();
+        downstream.start(8082);
+        redirectTarget.start();
+        try {
+            downstream.enqueue(new MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", redirectTarget.url("/redirected")));
+            managementServer.enqueue(validationResponse(
+                    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                    "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                    "http://localhost:8082/backend",
+                    "/api/orders",
+                    "/internal/orders"));
+
+            assertEquals(HttpStatus.FOUND,
+                    forwardThroughGateway("org-a-key", "/api/orders/123"));
+            assertEquals(1, downstream.getRequestCount());
+            assertEquals(0, redirectTarget.getRequestCount());
+        } finally {
+            downstream.shutdown();
+            redirectTarget.shutdown();
+        }
+    }
+
+    @Test
+    void downstreamConnectionFailureReturnsBadGateway() throws Exception {
+        MockWebServer unavailableDownstream = new MockWebServer();
+        unavailableDownstream.start(8082);
+        unavailableDownstream.shutdown();
+        managementServer.enqueue(validationResponse(
+                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                "http://localhost:8082/backend",
+                "/api/orders",
+                "/internal/orders"));
+
+        assertEquals(HttpStatus.BAD_GATEWAY,
+                forwardThroughGateway("org-a-key", "/api/orders/123"));
+    }
+
+    @Test
+    void downstreamResponseTimeoutReturnsGatewayTimeout() throws Exception {
+        MockWebServer downstream = new MockWebServer();
+        downstream.start(8082);
+        try {
+            downstream.enqueue(new MockResponse()
+                    .setHeadersDelay(300, TimeUnit.MILLISECONDS)
+                    .setResponseCode(200));
+            managementServer.enqueue(validationResponse(
+                    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                    "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                    "http://localhost:8082/backend",
+                    "/api/orders",
+                    "/internal/orders"));
+            HttpClientProperties httpClientProperties = new HttpClientProperties();
+            httpClientProperties.setResponseTimeout(Duration.ofMillis(50));
+
+            assertEquals(HttpStatus.GATEWAY_TIMEOUT,
+                    forwardThroughGateway("org-a-key", "/api/orders/123", httpClientProperties));
+        } finally {
+            downstream.shutdown();
+        }
+    }
+
+    private HttpStatus forwardThroughGateway(String apiKey, String requestUri) {
+        return forwardThroughGateway(apiKey, requestUri, new HttpClientProperties());
+    }
+
+    private HttpStatus forwardThroughGateway(
+            String apiKey,
+            String requestUri,
+            HttpClientProperties httpClientProperties
+    ) {
+        NexusConfig config = routeConfig();
+        config.getServices().get("nexus-hub").setUrl(managementServer.url("/").toString());
+        DynamicRoutingConfig dynamicRouting = new DynamicRoutingConfig();
+        dynamicRouting.setAllowedOrigins(List.of("http://localhost:8082"));
+        config.setDynamicRouting(dynamicRouting);
+
+        ApiKeyAuthenticationWebFilter apiKeyFilter = new ApiKeyAuthenticationWebFilter(
+                config, WebClient.builder().build(), "internal-test-secret", Duration.ofSeconds(1));
+        GatewayFilter rewriteFilter = new ValidatedPathRewriteGatewayFilterFactory().apply(new Object());
+        DynamicServiceRoutingGlobalFilter dynamicRoutingFilter = new DynamicServiceRoutingGlobalFilter(config);
+        RouteToRequestUrlFilter routeToRequestUrlFilter = new RouteToRequestUrlFilter();
+        @SuppressWarnings("unchecked")
+        ObjectProvider<List<HttpHeadersFilter>> headersFilters = mock(ObjectProvider.class);
+        given(headersFilters.getIfAvailable()).willReturn(List.of());
+        NettyRoutingFilter nettyRoutingFilter = new NettyRoutingFilter(
+                new NexusSpringConfig().disableOutboundRedirects().customize(HttpClient.create()),
+                headersFilters,
+                httpClientProperties);
+        NettyWriteResponseFilter writeResponseFilter = new NettyWriteResponseFilter(List.of(), headersFilters);
+
+        Route route = mock(Route.class);
+        given(route.getId()).willReturn("business-entry");
+        given(route.getUri()).willReturn(URI.create("no://op"));
+        given(route.getMetadata()).willReturn(Map.of());
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get(requestUri).header("X-API-Key", apiKey).build());
+
+        apiKeyFilter.filter(exchange, authenticatedExchange -> {
+            authenticatedExchange.getAttributes().put(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR, route);
+            return writeResponseFilter.filter(authenticatedExchange, responseExchange ->
+                    routeToRequestUrlFilter.filter(responseExchange, routeUrlExchange ->
+                            rewriteFilter.filter(routeUrlExchange, rewrittenExchange ->
+                                    dynamicRoutingFilter.filter(rewrittenExchange, routedExchange ->
+                                            nettyRoutingFilter.filter(routedExchange, ignored -> Mono.empty())))));
+        }).block(Duration.ofSeconds(5));
+
+        return status(exchange.getResponse().getStatusCode());
+    }
+
+    private static MockResponse validationResponse(
+            String apiKeyId,
+            String organizationId,
+            String serviceId,
+            String targetUrl,
+            String basePath,
+            String targetPath
+    ) {
+        return new MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"valid":true,"apiKeyId":"%s","organizationId":"%s",
+                         "service":{"serviceId":"%s","serviceName":"Orders",
+                         "serviceTargetUrl":"%s","serviceBasePath":"%s",
+                         "serviceTargetPath":"%s"}}
+                        """.formatted(apiKeyId, organizationId, serviceId, targetUrl, basePath, targetPath));
     }
 
     @Test

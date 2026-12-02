@@ -33,7 +33,7 @@ public record CreateServiceRequest(
         @NotNull
         ServiceAuthMode authMode
 ) {
-    @AssertTrue(message = "must be an absolute HTTP(S) URL with a host and without user-info or fragment")
+    @AssertTrue(message = "must be an absolute HTTP(S) URL with a host and without user-info, query, or fragment")
     public boolean isTargetUrlValid() {
         if (targetUrl == null || targetUrl.isBlank()) {
             return true;
@@ -46,7 +46,8 @@ public record CreateServiceRequest(
                     && uri.getHost() != null
                     && !uri.getHost().isBlank()
                     && uri.getUserInfo() == null
-                    && uri.getFragment() == null;
+                    && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null;
         } catch (URISyntaxException exception) {
             return false;
         }

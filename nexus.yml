@@ -12,6 +12,10 @@ businessRoute:
   path: /**
   order: 100
 
+dynamicRouting:
+  allowedOrigins:
+    - http://localhost:8081
+
 management:
   enabled: true
   basePath: /management
@@ -36,7 +40,7 @@ security:
 
 rateLimit:
   enabled: true
-  redisFailureStrategy: fail-open
+  redisFailureStrategy: fail-closed
   redisTimeoutMs: 1000
 
   outer:
