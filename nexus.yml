@@ -14,7 +14,7 @@ businessRoute:
 
 dynamicRouting:
   allowedOrigins:
-    - http://localhost:8081
+    - http://localhost:8082
 
 management:
   enabled: true

@@ -44,7 +44,6 @@ public class DynamicServiceRoutingGlobalFilter implements GlobalFilter, Ordered 
         if (route == null || !BUSINESS_ENTRY_ROUTE_ID.equals(route.getId())) {
             return chain.filter(exchange);
         }
-
         ValidationResult validationResult = exchange.getAttribute(
                 GatewayExchangeAttributes.API_KEY_VALIDATION_RESULT);
         if (!hasTrustedIdentity(exchange, validationResult)) {
@@ -56,7 +55,6 @@ public class DynamicServiceRoutingGlobalFilter implements GlobalFilter, Ordered 
         if (targetUri == null || !isAllowedTarget(targetUri)) {
             return reject(exchange, HttpStatus.FORBIDDEN);
         }
-
         URI requestUri = exchange.getRequest().getURI();
         String requestPath = requestUri.getRawPath();
         if (requestPath == null || !requestPath.startsWith("/")) {
@@ -67,7 +65,6 @@ public class DynamicServiceRoutingGlobalFilter implements GlobalFilter, Ordered 
         if (outboundUri == null) {
             return reject(exchange, HttpStatus.BAD_GATEWAY);
         }
-
         URI previousUrl = exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_REQUEST_URL_ATTR);
         if (previousUrl == null) {
             return reject(exchange, HttpStatus.BAD_GATEWAY);
