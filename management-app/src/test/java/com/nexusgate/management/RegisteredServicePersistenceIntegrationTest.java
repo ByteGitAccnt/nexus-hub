@@ -27,7 +27,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@SpringBootTest(properties = "management.jwt.secret=0123456789abcdef0123456789abcdef")
+@SpringBootTest(properties = {
+        "management.jwt.secret=0123456789abcdef0123456789abcdef",
+        "management.registration.otp.hmac-secret=0123456789abcdef0123456789abcdef"
+})
 @Testcontainers
 class RegisteredServicePersistenceIntegrationTest {
 
