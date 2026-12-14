@@ -3,7 +3,6 @@ package com.nexusgate.management;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexusgate.management.dto.LoginRequest;
-import com.nexusgate.management.dto.OrganizationRegistrationRequest;
 import com.nexusgate.management.dto.OrganizationRegistrationResponse;
 import com.nexusgate.management.model.RefreshToken;
 import com.nexusgate.management.model.Organization;
@@ -15,7 +14,6 @@ import com.nexusgate.management.repository.OrganizationRepository;
 import com.nexusgate.management.repository.RefreshTokenRepository;
 import com.nexusgate.management.repository.UserRepository;
 import com.nexusgate.management.service.AuthenticationService;
-import com.nexusgate.management.service.OrganizationRegistrationService;
 import com.nexusgate.management.dto.AddUserRequest;
 import com.nexusgate.management.dto.UserResponse;
 import io.jsonwebtoken.Claims;
@@ -61,7 +59,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = "management.jwt.secret=0123456789abcdef0123456789abcdef")
+@SpringBootTest(properties = {
+        "management.jwt.secret=0123456789abcdef0123456789abcdef",
+        "management.registration.otp.hmac-secret=0123456789abcdef0123456789abcdef",
+        "management.health.mail.enabled=false"
+})
 @AutoConfigureMockMvc
 @Testcontainers
 class AuthenticationIntegrationTest {
@@ -91,9 +93,6 @@ class AuthenticationIntegrationTest {
 
         @Autowired
         private UserRepository userRepository;
-
-        @Autowired
-        private OrganizationRegistrationService registrationService;
 
         @Autowired
         private AuthenticationService authenticationService;
@@ -149,7 +148,7 @@ class AuthenticationIntegrationTest {
                 assertTrue(paths.has("/api/v1/api-keys/{keyId}/revoke"));
 
                 assertTrue(paths.path("/api/v1/organizations/register").path("post")
-                                .path("responses").has("201"));
+                                .path("responses").has("202"));
                 assertTrue(paths.path("/api/v1/auth/login").path("post")
                                 .path("responses").has("200"));
                 assertTrue(paths.path("/api/v1/auth/logout").path("post")
@@ -782,12 +781,28 @@ class AuthenticationIntegrationTest {
         }
 
         private OrganizationRegistrationResponse register(String slug, String email) {
-                return registrationService.register(new OrganizationRegistrationRequest(
+                Organization organization = organizationRepository.saveAndFlush(new Organization(
                                 "Test Organization",
-                                slug,
+                                slug.toLowerCase(java.util.Locale.ROOT)));
+                User admin = userRepository.saveAndFlush(new User(
+                                organization,
                                 "Test Admin",
-                                email,
-                                TEST_PASSWORD));
+                                email.toLowerCase(java.util.Locale.ROOT),
+                                passwordEncoder.encode(TEST_PASSWORD),
+                                UserRole.ADMIN));
+                return new OrganizationRegistrationResponse(
+                                organization.getId(),
+                                organization.getName(),
+                                organization.getSlug(),
+                                organization.getStatus(),
+                                organization.getCreatedAt(),
+                                new OrganizationRegistrationResponse.AdminResponse(
+                                                admin.getId(),
+                                                admin.getName(),
+                                                admin.getEmail(),
+                                                admin.getRole(),
+                                                admin.getStatus(),
+                                                admin.getCreatedAt()));
         }
 
         private static String jwt(UUID userId, UUID organizationId, Instant expiresAt, String secret) {

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -48,6 +49,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = { "management.jwt.secret=0123456789abcdef0123456789abcdef",
+                "management.registration.otp.hmac-secret=0123456789abcdef0123456789abcdef",
                 "nexushub.internal.shared-secret=internal-validation-shared-secret" })
 @AutoConfigureMockMvc
 @Testcontainers
@@ -91,6 +93,9 @@ class ApiKeyManagementIntegrationTest {
 
         @Autowired
         private ApiKeyPermissionRepository permissionRepository;
+
+        @Autowired
+        private PasswordEncoder passwordEncoder;
 
         @Autowired
         private OrganizationRegistrationService organizationRegistrationService;
@@ -535,12 +540,28 @@ class ApiKeyManagementIntegrationTest {
         }
 
         private OrganizationRegistrationResponse register(String slug, String email) {
-                return organizationRegistrationService.register(new OrganizationRegistrationRequest(
+                Organization organization = organizationRepository.saveAndFlush(new Organization(
                                 "API Key Test Organization",
-                                slug,
+                                slug.toLowerCase(java.util.Locale.ROOT)));
+                User admin = userRepository.saveAndFlush(new User(
+                                organization,
                                 "Organization Admin",
-                                email,
-                                TEST_PASSWORD));
+                                email.toLowerCase(java.util.Locale.ROOT),
+                                passwordEncoder.encode(TEST_PASSWORD),
+                                UserRole.ADMIN));
+                return new OrganizationRegistrationResponse(
+                                organization.getId(),
+                                organization.getName(),
+                                organization.getSlug(),
+                                organization.getStatus(),
+                                organization.getCreatedAt(),
+                                new OrganizationRegistrationResponse.AdminResponse(
+                                                admin.getId(),
+                                                admin.getName(),
+                                                admin.getEmail(),
+                                                admin.getRole(),
+                                                admin.getStatus(),
+                                                admin.getCreatedAt()));
         }
 
         private RegisteredService registerService(

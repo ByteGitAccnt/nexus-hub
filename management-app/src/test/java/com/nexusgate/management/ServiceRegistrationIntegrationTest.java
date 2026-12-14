@@ -1,8 +1,10 @@
 package com.nexusgate.management;
 
 import com.nexusgate.management.dto.AddUserRequest;
-import com.nexusgate.management.dto.OrganizationRegistrationRequest;
 import com.nexusgate.management.dto.OrganizationRegistrationResponse;
+import com.nexusgate.management.model.Organization;
+import com.nexusgate.management.model.User;
+import com.nexusgate.management.model.UserRole;
 import com.nexusgate.management.model.ServiceAuthMode;
 import com.nexusgate.management.model.RegisteredService;
 import com.nexusgate.management.repository.OrganizationRepository;
@@ -39,7 +41,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = "management.jwt.secret=0123456789abcdef0123456789abcdef")
+@SpringBootTest(properties = {
+        "management.jwt.secret=0123456789abcdef0123456789abcdef",
+        "management.registration.otp.hmac-secret=0123456789abcdef0123456789abcdef"
+})
 @AutoConfigureMockMvc
 @Testcontainers
 class ServiceRegistrationIntegrationTest {
@@ -72,10 +77,10 @@ class ServiceRegistrationIntegrationTest {
     private UserRepository userRepository;
 
     @Autowired
-    private OrganizationRegistrationService organizationRegistrationService;
+    private PasswordEncoder passwordEncoder;
 
     @Autowired
-    private PasswordEncoder passwordEncoder;
+    private OrganizationRegistrationService organizationRegistrationService;
 
     @BeforeEach
     void cleanDatabase() {
@@ -431,12 +436,28 @@ class ServiceRegistrationIntegrationTest {
     }
 
     private OrganizationRegistrationResponse register(String slug, String email) {
-        return organizationRegistrationService.register(new OrganizationRegistrationRequest(
+        Organization organization = organizationRepository.saveAndFlush(new Organization(
                 "Service Test Organization",
-                slug,
+                slug.toLowerCase(java.util.Locale.ROOT)));
+        User admin = userRepository.saveAndFlush(new User(
+                organization,
                 "Organization Admin",
-                email,
-                TEST_PASSWORD));
+                email.toLowerCase(java.util.Locale.ROOT),
+                passwordEncoder.encode(TEST_PASSWORD),
+                UserRole.ADMIN));
+        return new OrganizationRegistrationResponse(
+                organization.getId(),
+                organization.getName(),
+                organization.getSlug(),
+                organization.getStatus(),
+                organization.getCreatedAt(),
+                new OrganizationRegistrationResponse.AdminResponse(
+                        admin.getId(),
+                        admin.getName(),
+                        admin.getEmail(),
+                        admin.getRole(),
+                        admin.getStatus(),
+                        admin.getCreatedAt()));
     }
 
     private RegisteredService registerService(OrganizationRegistrationResponse owner, String name) {

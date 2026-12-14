@@ -1,7 +1,9 @@
 package com.nexusgate.management.controller;
 
 import com.nexusgate.management.dto.OrganizationRegistrationRequest;
-import com.nexusgate.management.dto.OrganizationRegistrationResponse;
+import com.nexusgate.management.dto.OrganizationRegistrationChallengeResponse;
+import com.nexusgate.management.dto.OrganizationRegistrationVerificationRequest;
+import com.nexusgate.management.dto.OrganizationRegistrationVerificationResponse;
 import com.nexusgate.management.service.OrganizationRegistrationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -29,10 +31,10 @@ public class OrganizationController {
     }
 
     @PostMapping("/register")
-    @ResponseStatus(HttpStatus.CREATED)
+    @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(
             summary = "Register an organization",
-            description = "Creates an organization and its initial administrator. Public endpoint.",
+            description = "Starts organization registration and emails an OTP to the initial administrator. Public endpoint.",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(
                     examples = @ExampleObject(name = "Registration", value = """
                             {
@@ -43,26 +45,40 @@ public class OrganizationController {
                               "adminPassword": "<strong-password>"
                             }
                             """))))
-    @ApiResponse(responseCode = "201", description = "Organization and initial administrator created",
-            content = @Content(schema = @Schema(implementation = OrganizationRegistrationResponse.class),
+    @ApiResponse(responseCode = "202", description = "Verification OTP sent",
+            content = @Content(schema = @Schema(implementation = OrganizationRegistrationChallengeResponse.class),
                     examples = @ExampleObject(value = """
                             {
-                              "id": "<organization-uuid>",
-                              "name": "Acme Systems",
-                              "slug": "acme-systems",
-                              "status": "ACTIVE",
-                              "createdAt": "2026-10-17T09:00:00Z",
-                              "admin": {
-                                "id": "<admin-user-uuid>",
-                                "name": "Ada Admin",
-                                "email": "ada@example.com",
-                                "role": "ADMIN",
-                                "status": "ACTIVE",
-                                "createdAt": "2026-10-17T09:00:00Z"
-                              }
+                              "message": "Verification OTP sent",
+                              "challengeId": "<random-challenge-id>",
+                              "expiresInSeconds": 180
                             }
                             """)))
-    public OrganizationRegistrationResponse register(@Valid @RequestBody OrganizationRegistrationRequest request) {
-        return registrationService.register(request);
+    public OrganizationRegistrationChallengeResponse register(
+            @Valid @RequestBody OrganizationRegistrationRequest request
+    ) {
+        return registrationService.stageRegistration(request);
+    }
+
+    @PostMapping("/register/verify")
+    @ResponseStatus(HttpStatus.OK)
+    @Operation(
+            summary = "Verify organization registration email",
+            description = "Verifies the emailed OTP and creates the organization and initial administrator. Public endpoint.",
+            requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(
+                    examples = @ExampleObject(name = "Verification", value = """
+                            {
+                              "challengeId": "<challenge-id>",
+                              "otp": "048219"
+                            }
+                            """)))
+    )
+    @ApiResponse(responseCode = "200", description = "Organization registration completed",
+            content = @Content(schema = @Schema(
+                    implementation = OrganizationRegistrationVerificationResponse.class)))
+    public OrganizationRegistrationVerificationResponse verifyRegistration(
+            @Valid @RequestBody OrganizationRegistrationVerificationRequest request
+    ) {
+        return registrationService.verifyRegistration(request);
     }
 }

@@ -10,11 +10,11 @@ The Management App is a Spring MVC application using blocking JPA/PostgreSQL per
 
 | Area                    | Current Management App capability                                                                                                  | Not currently provided by this module                                             |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Organizations and users | Organization registration with an initial ADMIN; ADMIN can create/list organization users and enable or disable MEMBER accounts    | Organization administration endpoints beyond registration and no user deletion    |
+| Organizations and users | Email-verified organization registration with an initial ADMIN; ADMIN can create/list organization users and enable or disable MEMBER accounts | Organization administration endpoints beyond registration and no user deletion |
 | Authentication          | Login, HS256 access JWT issuance, database-backed access-token authentication, refresh-token rotation and logout                   | SSO, MFA, or Gateway-to-management authentication exchange                        |
 | Registered services     | ADMIN registration, update, activation/deactivation; ADMIN and MEMBER organization-scoped reads                                    | Gateway route generation, outbound proxying, or SSRF-safe destination enforcement |
 | API keys                | ADMIN creation, list/detail, reversible activation, permanent revocation, expiry metadata, and service-scoped `INVOKE` permissions | Dynamic route selection, rate limits, or usage reporting                          |
-| Persistence             | Flyway-managed PostgreSQL schema                                                                                                   | Usage events, asynchronous processing, daily summaries, or date-range reports     |
+| Persistence             | Flyway-managed PostgreSQL schema; Redis-backed temporary OTP challenges                                                            | Usage events, asynchronous processing, daily summaries, or date-range reports     |
 
 ## Technology and ports
 
@@ -31,6 +31,7 @@ Versions below come from the Gradle build files and wrapper configuration:
 | Migrations       | Flyway core and PostgreSQL database support                                                               |
 | Password hashing | BCrypt via `BCryptPasswordEncoder`                                                                        |
 | Tests            | Spring Boot test support, JUnit Platform, Spring MVC test, Testcontainers PostgreSQL/JUnit Jupiter 1.21.4 |
+| Registration OTP | Spring Data Redis and Spring Mail; Redis stores pending registration challenges and SMTP delivers verification codes |
 
 The Management App listens on **8090** by default. Its public health check is `GET /actuator/health`; only the health Actuator endpoint is exposed. The root Compose file defines PostgreSQL 17, publishing container port 5432 on host `127.0.0.1:5433`. The Gateway defaults to port **8080**. Compose currently defines only PostgreSQL; it does not start the Gateway, Redis, or downstream services.
 
@@ -237,11 +238,30 @@ Management settings are in `src/main/resources/application.yaml`. Spring Boot do
 | `JWT_ISSUER`            | Issuer claim and accepted issuer                                  | Optional; `http://localhost:8090`                                                                          |
 | `JWT_AUDIENCE`          | Audience claim and required audience                              | Optional; `nexushub`                                                                                       |
 | `JWT_ACCESS_TOKEN_TTL`  | Access JWT lifetime as a Spring `Duration`                        | Optional; `PT15M`                                                                                          |
-| `JWT_REFRESH_TOKEN_TTL` | Refresh token lifetime as a Spring `Duration`                     | Optional; `P30D`                                                                                           |
-| `REDIS_HOST`            | Gateway Redis host resolved from `nexus.yml`                      | Required by the Gateway configuration when its placeholder is resolved                                     |
-| `REDIS_PORT`            | Gateway Redis port resolved from `nexus.yml`                      | Required by the Gateway configuration when its placeholder is resolved                                     |
+| `JWT_REFRESH_TOKEN_TTL` | Refresh token lifetime as a Spring `Duration`                     | Optional; `P30D`                                                                                          |
+| `REGISTRATION_OTP_HMAC_SECRET` | HMAC key used to verify OTPs without storing raw codes        | **Required**; at least 32 characters; use a high-entropy secret                                           |
+| `REDIS_HOST`            | Redis host for the Management App's temporary registration challenges | Optional; `localhost`                                                                                   |
+| `REDIS_PORT`            | Redis port for the Management App's temporary registration challenges | Optional; `6379`                                                                                       |
+| `SMTP_HOST`             | SMTP server used to send registration codes                        | Optional; `localhost`                                                                                     |
+| `SMTP_PORT`             | SMTP server port                                                    | Optional; `25`                                                                                            |
+| `SMTP_USERNAME`         | SMTP authentication username                                        | Optional; empty                                                                                           |
+| `SMTP_PASSWORD`         | SMTP authentication password                                        | Optional; empty                                                                                           |
+| `SMTP_AUTH`             | Whether SMTP authentication is enabled                              | Optional; `false`                                                                                        |
+| `SMTP_STARTTLS`         | Whether SMTP STARTTLS is enabled                                    | Optional; `false`                                                                                        |
+| `REGISTRATION_EMAIL_FROM` | Sender address for registration OTP emails                       | Optional; `no-reply@localhost`                                                                            |
+| `NEXUSHUB_INTERNAL_SHARED_SECRET` | Shared secret for Gateway-to-Management internal validation | Required by the internal validation endpoint; configure in both apps                                      |
+| `REDIS_HOST`            | Gateway Redis host resolved from `nexus.yml`                       | Required by the Gateway configuration when its placeholder is resolved                                    |
+| `REDIS_PORT`            | Gateway Redis port resolved from `nexus.yml`                       | Required by the Gateway configuration when its placeholder is resolved                                    |
 
-The root `.env.example` currently documents PostgreSQL initialization variables and optional database overrides. Copy it to the ignored root `.env`, replace its password placeholder with a local secret, and add a `JWT_SECRET` with at least 32 UTF-8 bytes for the Management App. Do not commit `.env` or real credentials. `JWT_SECRET` must be provided to the Gateway process environment as well: the Gateway's `EnvironmentVariableResolver` reads operating-system environment variables directly while parsing `nexus.yml`; it does not use the Management App's `.env` import.
+The root `.env.example` documents PostgreSQL, JWT, Redis, SMTP, and OTP settings with placeholders. Copy it to the ignored root `.env` and replace all placeholders that apply to your deployment with local secrets or service values. The Management App imports that file when launched with Gradle from the repository root or from its module directory. Do not commit `.env` or real credentials. `JWT_SECRET` must also be provided to the Gateway process environment: the Gateway's `EnvironmentVariableResolver` reads operating-system environment variables directly while parsing `nexus.yml`; it does not use the Management App's `.env` import.
+
+### Email OTP registration setup
+
+The public registration flow uses Redis for temporary challenge state and SMTP for email delivery. A successful `POST /api/v1/organizations/register` stores the pending details in Redis and returns a challenge ID; it does not create PostgreSQL organization or user rows. The emailed six-digit code is valid for three minutes and allows up to three incorrect attempts. `POST /api/v1/organizations/register/verify` creates the organization and initial ADMIN in PostgreSQL only after a valid code. Configure a reachable Redis instance and an SMTP account before enabling public registration. The repository's Compose configuration starts PostgreSQL only, so start Redis separately for local development and make it reachable at the configured `REDIS_HOST` and `REDIS_PORT` (defaults `localhost:6379`).
+
+Set `REGISTRATION_OTP_HMAC_SECRET` to a randomly generated, high-entropy value of at least 32 characters. It is used to HMAC verification codes; do not reuse `JWT_SECRET`. Keep it stable while challenges are active: changing it invalidates OTPs already sent. For SMTP deployments that require credentials or TLS, set `SMTP_AUTH=true`, provide `SMTP_USERNAME` and `SMTP_PASSWORD`, and set `SMTP_STARTTLS=true` when supported by the server. `SMTP_HOST`, `SMTP_PORT`, and `REGISTRATION_EMAIL_FROM` must match the mail provider's configuration. The defaults target a local Redis and unauthenticated local SMTP server and are not production-ready.
+
+The registration endpoints are intentionally public and should be exposed only over HTTPS in deployed environments. The API does not return the OTP or the pending password; use the emailed code to complete registration.
 
 If sharing JWT verification is intentionally configured, set identical `JWT_SECRET`, issuer, and audience values for both applications, use HS256, and retain the Gateway's configured `userid` identity claim. The current checked-in issuer/audience defaults differ as described above. The Management App also includes `organizationid` and `role` claims; its own authorization reloads their authoritative values from the database.
 
@@ -257,6 +277,9 @@ The Management App uses PostgreSQL with Hibernate `ddl-auto: validate`; Hibernat
 | `V2__add_user_name.sql`                             | Adds `users.name` with a temporary empty-string default for existing rows, then removes the default.                                                                                                                                                                                                                                                                                                                                                                                 |
 | `V3__create_registered_services.sql`                | Creates `registered_services` with organization FK, organization/name uniqueness, active and timestamp defaults, supported auth-mode check, and organization lookup index.                                                                                                                                                                                                                                                                                                           |
 | `V4__api_key_lifecycle_and_service_permissions.sql` | Adds API-key status with legacy-row backfill (`revoked_at` determines `REVOKED`), status/revocation consistency checks, and composite `(id, organization_id)` unique keys. Renames the old slug permission table to `api_key_service_permissions_legacy` without deleting its rows. Creates the new UUID-based permission table with key+organization and service+organization foreign keys, unique key/service/permission tuples, `INVOKE` check, and service/organization indexes. |
+| `V5__reserve_nexushub_service_path.sql`              | Prevents registered service base paths from overlapping the reserved `/nexushub` path.                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `V6__create_registration_completions.sql`           | Adds the durable challenge-to-organization completion record used for safe retries after PostgreSQL commits.                                                                                                                                                                                                                                                                                                                                                                            |
+| `V7__add_registration_completion_otp_hmac.sql`      | Adds the HMAC verifier and challenge expiry used to validate idempotent retries without storing the raw OTP.                                                                                                                                                                                                                                                                                                                                                                           |
 
 The legacy `service_slug` values have no safe automatic mapping to service UUIDs (the registered-service model has no slug); they are retained for review, not used as new UUID permissions.
 
@@ -292,7 +315,7 @@ The `organizationId` fields shown in responses are informational. Management mut
 
 #### `POST /api/v1/organizations/register`
 
-Public organization and initial ADMIN registration. Success: `201 Created`.
+Publicly stages organization and initial ADMIN registration and sends a verification code. Success: `202 Accepted`. The pending details are stored in Redis; no organization or user is created until verification succeeds.
 
 Request fields: `organizationName` (required, max 150), `organizationSlug` (required, max 63; alphanumeric/hyphen format), `adminName` (required, max 150), `adminEmail` (required valid email, max 320), `adminPassword` (required, 12–72 characters).
 
@@ -310,23 +333,35 @@ Response:
 
 ```json
 {
-  "id": "<organization-uuid>",
-  "name": "Acme Systems",
-  "slug": "acme-systems",
-  "status": "ACTIVE",
-  "createdAt": "2026-10-17T09:00:00Z",
-  "admin": {
-    "id": "<admin-user-uuid>",
-    "name": "Ada Admin",
-    "email": "ada@example.com",
-    "role": "ADMIN",
-    "status": "ACTIVE",
-    "createdAt": "2026-10-17T09:00:00Z"
-  }
+  "message": "Verification OTP sent",
+  "challengeId": "<random-challenge-id>",
+  "expiresInSeconds": 180
 }
 ```
 
-Invalid fields return 400; an already-used slug or email returns 409.
+Invalid fields return 400; an already-used slug or email returns 409. Redis or email-delivery failures return an error and do not report the registration as successfully staged.
+
+#### `POST /api/v1/organizations/register/verify`
+
+Publicly verifies the emailed code and then creates the organization and its initial ADMIN. Success: `200 OK`.
+
+```json
+{
+  "challengeId": "<challenge-id-from-registration>",
+  "otp": "048219"
+}
+```
+
+Successful response:
+
+```json
+{
+  "message": "Organization registration completed",
+  "organizationId": "<organization-uuid>"
+}
+```
+
+The code must be a six-digit string so leading zeroes are preserved. Invalid codes consume an attempt; after three incorrect attempts the challenge is locked. Expired, locked, malformed, or otherwise unavailable challenges cannot be completed. After successful verification, retrying with the same code before the original three-minute expiry returns the existing organization result without creating duplicate records. Wrong codes and retries after expiry are rejected.
 
 #### `POST /api/v1/auth/login`
 
@@ -736,16 +771,17 @@ Starting the app can migrate the configured database. Point it at the intended d
 
 The following sequence illustrates management operations only. Replace placeholders; do not paste real credentials into source control or logs.
 
-1. Register an organization using `POST /api/v1/organizations/register`; save the returned admin identity.
-2. Log in using `POST /api/v1/auth/login`; hold the returned access JWT and refresh token securely.
-3. Create an organization member with `POST /api/v1/users` and the admin Bearer JWT.
-4. Register a service using `POST /api/v1/services` with `"authMode":"API_KEY"` and a syntactically valid HTTPS `targetUrl`.
-5. List services with `GET /api/v1/services` or inspect the service UUID with `GET /api/v1/services/{serviceId}`.
-6. Create a key with `POST /api/v1/api-keys`, including the eligible service UUID and optional future `expiresAt`.
-7. Copy the returned `secret` into an appropriate secret store. It is returned once; the database stores only its hash.
-8. Use `GET /api/v1/api-keys` or `GET /api/v1/api-keys/{keyId}` to inspect safe metadata and permissions. The secret is not returned again.
-9. Use `PATCH /api/v1/api-keys/{keyId}/status` with `{"active":false}` to deactivate, then `{"active":true}` to reactivate while the key is not expired or revoked.
-10. Use `POST /api/v1/api-keys/{keyId}/revoke` for permanent revocation.
+1. Register an organization using `POST /api/v1/organizations/register` and note the returned challenge ID.
+2. Retrieve the emailed OTP and complete registration using `POST /api/v1/organizations/register/verify`.
+3. Log in using `POST /api/v1/auth/login`; hold the returned access JWT and refresh token securely.
+4. Create an organization member with `POST /api/v1/users` and the admin Bearer JWT.
+5. Register a service using `POST /api/v1/services` with `"authMode":"API_KEY"` and a syntactically valid HTTPS `targetUrl`.
+6. List services with `GET /api/v1/services` or inspect the service UUID with `GET /api/v1/services/{serviceId}`.
+7. Create a key with `POST /api/v1/api-keys`, including the eligible service UUID and optional future `expiresAt`.
+8. Copy the returned `secret` into an appropriate secret store. It is returned once; the database stores only its hash.
+9. Use `GET /api/v1/api-keys` or `GET /api/v1/api-keys/{keyId}` to inspect safe metadata and permissions. The secret is not returned again.
+10. Use `PATCH /api/v1/api-keys/{keyId}/status` with `{"active":false}` to deactivate, then `{"active":true}` to reactivate while the key is not expired or revoked.
+11. Use `POST /api/v1/api-keys/{keyId}/revoke` for permanent revocation.
 
 These operations manage records, not proxied traffic. At present the Gateway will not validate the created key, check its service permissions, or automatically see the service registration. Likewise, expiry/inactive/revoked states are enforced by the Management App's state transitions and metadata but are not yet evaluated by the Gateway.
 
@@ -777,7 +813,7 @@ Run these commands from the repository root on Windows:
 
 ## Implemented functionality, limitations, and future work
 
-**Implemented in Management App:** organization registration; admin login and HS256 JWTs; database-backed user authentication and ADMIN/MEMBER management; refresh-token rotation/logout; tenant-scoped service registration, reads, configuration updates, and activation state; and API-key creation, safe metadata, service-scoped `INVOKE` permissions, expiry, activation/deactivation, and permanent revocation.
+**Implemented in Management App:** Redis-backed email OTP organization registration; admin login and HS256 JWTs; database-backed user authentication and ADMIN/MEMBER management; refresh-token rotation/logout; tenant-scoped service registration, reads, configuration updates, and activation state; and API-key creation, safe metadata, service-scoped `INVOKE` permissions, expiry, activation/deactivation, and permanent revocation.
 
 **Known limitations:** Management service records do not drive Gateway route generation or outbound target selection. API-key checks are performed by the Gateway through the Management App's internal validation endpoint: the raw secret is matched to its stored hash, and key status/expiry, organization status, active same-organization services, and `INVOKE` permission are checked. The Gateway supplies the request path; the Management App resolves an eligible service among the key's persisted permissions, rather than accepting a caller-provided service or tenant ID. This is covered by automated Gateway and Management tests, but a live multi-process Gateway-to-Management integration has not been run. Registered-service URL validation remains syntax-only; usage event ingestion, retries/deduplication, metrics aggregation, daily summaries, and reports are not implemented here.
 

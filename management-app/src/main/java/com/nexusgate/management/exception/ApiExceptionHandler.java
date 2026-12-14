@@ -2,6 +2,7 @@ package com.nexusgate.management.exception;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -64,6 +65,14 @@ public class ApiExceptionHandler {
         return ProblemDetail.forStatusAndDetail(
                 HttpStatus.BAD_REQUEST,
                 "Request validation failed"
+        );
+    }
+
+    @ExceptionHandler(RegistrationDeliveryException.class)
+    ProblemDetail handleRegistrationDelivery(RegistrationDeliveryException exception) {
+        return ProblemDetail.forStatusAndDetail(
+                HttpStatusCode.valueOf(503),
+                "Registration verification email is temporarily unavailable"
         );
     }
 }

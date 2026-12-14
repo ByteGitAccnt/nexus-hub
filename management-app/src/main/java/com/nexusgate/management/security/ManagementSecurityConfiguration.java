@@ -38,6 +38,7 @@ public class ManagementSecurityConfiguration {
                                                 .permitAll()
                                                 .requestMatchers(
                                                                 "/api/v1/organizations/register",
+                                                                "/api/v1/organizations/register/verify",
                                                                 "/api/v1/auth/login",
                                                                 "/api/v1/auth/refresh")
                                                 .permitAll()
